@@ -1,0 +1,12 @@
+# Build outputs
+bin/
+obj/
+*.pdb
+*.log
+FieryDesktop.scr
+FieryDesktop.exe
+*.scr
+*.exe
+
+# Local scratch / reference folders
+reference-frosty/

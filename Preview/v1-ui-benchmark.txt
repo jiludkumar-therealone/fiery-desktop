@@ -1,0 +1,4 @@
+Intel(R) UHD Graphics 770
+1920 x 1080, seed 28, duration 75s
+Growth 183 ms
+180 active burn offscreen frames in 1.462 s = 123.1 fps (incl. final readback)
