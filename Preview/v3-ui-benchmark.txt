@@ -1,0 +1,13 @@
+Intel(R) UHD Graphics 770
+1920 x 1080, seed 28, duration 75s
+Growth 205 ms
+180 active burn offscreen frames in 1.982 s = 90.8 fps (incl. final readback)
+0s sparks=0 airborne=0 landed=0 meanPx=0.00 peakPx=0.00 wind=0.1395 heat=0.00000 ash=0.00000 smoulder=0.00000
+5s sparks=108 airborne=1 landed=0 meanPx=0.00 peakPx=0.00 wind=0.1271 heat=0.00000 ash=0.00000 smoulder=0.00000
+20s sparks=620 airborne=89 landed=150 meanPx=10.85 peakPx=73.85 wind=0.1491 heat=0.77608 ash=0.00664 smoulder=0.50614
+45s sparks=673 airborne=87 landed=897 meanPx=63.05 peakPx=132.53 wind=0.1010 heat=0.35257 ash=0.48296 smoulder=1.00000
+60s sparks=254 airborne=47 landed=1293 meanPx=90.90 peakPx=137.31 wind=0.1785 heat=0.20017 ash=0.70168 smoulder=1.00000
+78s sparks=0 airborne=0 landed=1444 meanPx=101.88 peakPx=151.19 wind=0.1543 heat=0.04247 ash=0.92940 smoulder=0.26665
+84s sparks=0 airborne=0 landed=1444 meanPx=101.88 peakPx=151.19 wind=0.1385 heat=0.01477 ash=0.97368 smoulder=0.09274
+106s sparks=0 airborne=0 landed=1444 meanPx=101.88 peakPx=151.19 wind=0.1232 heat=0.00000 ash=1.00000 smoulder=0.00000
+Wind samples=6301 min=0.08527 max=0.18469 reversals=0

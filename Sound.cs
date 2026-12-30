@@ -10,7 +10,8 @@ namespace FieryDesktop
     internal sealed class FireSynth
     {
         public const int Hz=48000;
-        readonly float[] activity;
+        readonly Simulation sim;
+        readonly Simulation.Impact impact;
         readonly double step;
         long clock;
         uint state;
@@ -19,67 +20,93 @@ namespace FieryDesktop
             return state*(1.0/4294967296.0);
         }
 
-        // Each pocket of trapped gas releases a noisy transient and a short
-        // damped resonance. Low, woody snaps ring longer than the fine ticks.
-        sealed class Pop
-        {
-            public double gain,decay,pan,freq,last,prev,noise;
+        // Damped resonators for sharp gas pops, little secondary cracks,
+        // and lower, papery taps. Landings add a longer filtered noise tail.
+        sealed class Voice {
+            public double gain,decay,pan,freq,last,prev,noise,rustle;
             public double Tick(double white) {
-                double next=freq*last-.952*prev+.16*white;
+                double next=freq*last-.944*prev+.13*white;
                 prev=last; last=next;
-                noise+=.63*(white-noise);
-                double result=gain*(.50*next+noise);
-                gain*=decay;
+                noise+=.56*(white-noise);
+                double result=gain*(.46*next+noise)+rustle*(white-noise);
+                gain*=decay; rustle*=.99929;
                 return result;
             }
         }
-        readonly Pop[] pops=new Pop[12];
-        double slow,low,body,mid,high,l,r,air,cluster,level;
-        public FireSynth(int seed,float[] heat,int duration,double rate) {
-            activity=heat; step=1000*rate/(duration*Hz);
-            state=(uint)seed^0x595e4af1u;
+        readonly Voice[] voices=new Voice[24];
+        double slow,low,body,mid,high,l,r,air,cluster,level,pan=.5,wind,slowWind,rush,windLevel;
+        double target,position,draft,start,embers;
+        public FireSynth(Burn burn,double rate) {
+            sim=new Simulation(burn); impact=OnImpact; step=rate/Hz;
+            state=(uint)burn.Seed^0x595e4af1u;
             if (state==0) state=1;
-            for (int i=0;i<pops.Length;i++) pops[i]=new Pop();
+            for (int i=0;i<voices.Length;i++) voices[i]=new Voice();
         }
-        void Ignite(double strength) {
-            Pop p=pops[0];
-            foreach (Pop v in pops) if (v.gain<p.gain) p=v;
-            double weight=Random(), pitch=Random();
-            p.pan=.09+.82*Random();
-            p.gain=(.012+.19*weight*weight*weight)*strength+.026*(1-strength);
-            p.decay=.986+.0128*weight;
-            p.freq=1.951*Math.Cos((570+pitch*pitch*5100)*2*Math.PI/Hz);
+        void Strike(double x,double gain,double pitch,double decay,double rustle) {
+            Voice p=voices[0];
+            foreach (Voice v in voices) if (v.gain+v.rustle<p.gain+p.rustle) p=v;
+            p.pan=.045+.91*x;
+            p.gain=gain; p.rustle=rustle;
+            p.decay=decay;
+            p.freq=1.943*Math.Cos(pitch*2*Math.PI/Hz);
             p.last=p.prev=p.noise=0;
-            if (weight>.71) cluster=Math.Min(1.45,cluster+.6*Random());
+        }
+        void OnImpact(float x,int sparks,float size) {
+            if (sparks==0) {
+                Strike(x,.0028*size,920+Random()*1900,.991,.0019*size);
+            } else {
+                double weight=sparks/13.0;
+                cluster=Math.Min(2,cluster+weight);
+                Strike(x,(.023+.30*weight*weight)*(.48+.52*Random()),
+                    650+Random()*4200,.989+.0098*weight,0);
+            }
+        }
+        void Control(double time) {
+            sim.Advance(time,impact);
+            Growth map=sim.Plan.Map;
+            double index=Math.Min(1000,time*1000/sim.Plan.Duration);
+            int k=(int)index;
+            target=k==1000?0:map.Activity[k]+(index-k)*(map.Activity[k+1]-map.Activity[k]);
+            position=map.Balance[k];
+            draft=Math.Abs(sim.Gust);
+            start=Math.Min(1,index/45);
+            embers=sim.Smoulder(time);
         }
         static short Pcm(double x) {
             return (short)(32760*x/(1+Math.Abs(x)));
         }
         public void Fill(short[] data,int frames) {
             for (int n=0;n<frames;n++,clock++) {
-                double index=Math.Min(1000,clock*step);
-                int k=(int)index;
-                double heat=k==1000?0:activity[k]+(index-k)*(activity[k+1]-activity[k]);
-                double start=Math.Min(1,index/30);
-                level+=(Math.Sqrt(heat)-level)*.00015;
-                // Filter banks share a low centre but uncorrelated stereo air.
+                // 5 ms controls tied to the sample clock, independent of buffer size.
+                if (clock%240==0) Control(clock*step);
+                level+=(target-level)*.00023;
+                pan+=(position-pan)*.00018;
+                windLevel+=(draft-windLevel)*.00032;
                 double w=2*Random()-1;
                 low+=.021*(w-low); slow+=.005*(low-slow);
                 body+=.033*(low-body); mid+=.095*(w-mid); high+=.36*(w-high);
                 l+=.14*(2*Random()-1-l); r+=.14*(2*Random()-1-r);
                 air+=.00042*(2*Random()-1-air);
-                double gust=Math.Max(.42,1+air*26);
-                double bed=(.003*start+level*.62)*gust;
-                double roar=(body-slow)*1.12+(mid-low)*.125+(high-mid)*.032;
-                double left=bed*(roar+l*.081),right=bed*(roar+r*.081);
-
-                cluster*=.99954;
-                if (Random()*Hz<start*(2.1+42*level*gust+93*cluster))
-                    Ignite(start*(.23+.77*level));
-                foreach (Pop pop in pops) {
-                    if (pop.gain<.00004) continue;
-                    double hit=pop.Tick(Random()*2-1);
-                    left+=hit*(1-pop.pan); right+=hit*pop.pan;
+                double flutter=Math.Max(.34,1+air*20);
+                double bed=level*(.68+.34*windLevel)*flutter;
+                double roar=(body-slow)*1.22+(mid-low)*.137+(high-mid)*.039;
+                double stereo=(pan-.5)*1.52;
+                wind+=(.036+.041*windLevel)*(Random()*2-1-wind);
+                slowWind+=.012*(wind-slowWind); rush+=.11*(wind-rush);
+                double gust=(rush-slowWind)*windLevel*(.016*start*embers+.34*level);
+                double bias=.18*sim.Plan.Direction;
+                double hiss=.021*embers+.022*level;
+                double left=bed*(roar*(1-stereo)+l*.085)+gust*(1-bias)+hiss*(l+.26*(high-mid));
+                double right=bed*(roar*(1+stereo)+r*.085)+gust*(1+bias)+hiss*(r+.26*(high-mid));
+                cluster*=.99948;
+                if (Random()*Hz<2.6*embers+35*level*flutter+117*cluster) {
+                    double x=level<.04?Random():pan*.52+.48*Random();
+                    Strike(x,(.013+.082*level+.046*cluster)*Random(),1200+Random()*4900,.983+.013*Random(),0);
+                }
+                foreach (Voice v in voices) {
+                    if (v.gain+v.rustle<.00004) continue;
+                    double hit=v.Tick(Random()*2-1);
+                    left+=hit*(1-v.pan); right+=hit*v.pan;
                 }
                 data[n*2]=Pcm(left);
                 data[n*2+1]=Pcm(right);
@@ -119,8 +146,8 @@ namespace FieryDesktop
             synth=source;
             thread=new Thread(Pump) { IsBackground=true, Name="Fire audio" };
         }
-        public static Sound Start(int seed,float[] heat,int duration,double rate) {
-            var player=new Sound(new FireSynth(seed,heat,duration,rate));
+        public static Sound Start(Burn burn,double rate) {
+            var player=new Sound(new FireSynth(burn,rate));
             player.thread.Start();
             return player;
         }
@@ -161,8 +188,8 @@ namespace FieryDesktop
             stop.Dispose();
         }
 
-        public static void Export(string path,double seconds,int seed,float[] heat,int duration,double rate) {
-            var synth=new FireSynth(seed,heat,duration,rate);
+        public static void Export(string path,double seconds,Burn burn,double rate) {
+            var synth=new FireSynth(burn,rate);
             int remaining=(int)Math.Round(seconds*FireSynth.Hz);
             short[] samples=new short[Frames*2];
             byte[] bytes=new byte[Frames*4];

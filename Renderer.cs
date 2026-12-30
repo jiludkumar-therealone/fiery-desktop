@@ -38,7 +38,7 @@ namespace FieryDesktop
         delegate int Create(P self, void* desc, P initial, out P resource);
         delegate int View(P self, P texture, P desc, out P view);
         delegate int MakeShader(P self, P bytes, P size, P linkage, out P shader);
-        delegate int MakeSampler(P self, void* desc, out P sampler);
+        delegate int CreateState(P self, void* desc, out P sampler);
         delegate P Blob(P self);
         delegate int Adapter(P self, out P adapter);
         delegate int Description(P self, void* desc);
@@ -52,6 +52,7 @@ namespace FieryDesktop
         delegate void Topology(P self, int primitive);
         delegate void Update(P self, P dest, int sub, P box, void* data, int pitch, int slice);
         delegate void SingleObject(P self, P obj);
+        delegate void Blend(P self,P state,P factors,uint mask);
         delegate void Draw(P self, int vertices, int first);
         delegate void Copy(P self, P dest, P source);
         delegate int Map(P self, P resource, int sub, int type, int flags, out Mapped data);
@@ -65,7 +66,12 @@ namespace FieryDesktop
         static void Release(ref P value) { if (value != P.Zero) { Marshal.Release(value); value=P.Zero; } }
 
         P device,context,chain,target,rtv,staging,vs,ps,sampler,constants,desktop,field,flow,wrap;
-        P heatShader,heatView,heatTarget;
+        P heatShader,heatView,heatTarget,particleVS,particlePS,blendState,sprites,spriteView,pile,pileView;
+        P sceneTarget,sceneView,brightTarget,brightView,blurTarget,blurView,extract,blur,composite;
+        readonly Simulation sim;
+        Blend blend;
+        Shader vertex;
+        Set vertexResources;
         Targets bind;
         Viewports viewport;
         Shader shader;
@@ -78,7 +84,9 @@ namespace FieryDesktop
         readonly int sourceWidth,sourceHeight;
         public readonly string DeviceName;
 
-        public Renderer(P handle, Size size, Bitmap source, byte[] growth,byte[] tile) {
+        public Renderer(P handle, Size size, Bitmap source, byte[] growth,Burn burn) {
+            sim=new Simulation(burn);
+            byte[] tile=burn.Map.Turbulence;
             sourceWidth=source.Width; sourceHeight=source.Height;
             SwapDesc swap = new SwapDesc {width=size.Width,height=size.Height,denominator=1,
                 format=BGRA,samples=1,usage=0x20,buffers=2,window=handle,windowed=1};
@@ -109,22 +117,39 @@ namespace FieryDesktop
                 vs=Compile(code,"Vertex","vs_4_0",12);
                 heatShader=Compile(code,"Heat","ps_4_0",15);
                 ps=Compile(code,"Fire","ps_4_0",15);
-                Method<Shader>(context,11)(context,vs,P.Zero,0);
+                extract=Compile(code,"Extract","ps_4_0",15);
+                blur=Compile(code,"Blur","ps_4_0",15);
+                composite=Compile(code,"Composite","ps_4_0",15);
+                vertex=Method<Shader>(context,11);
+                vertexResources=Method<Set>(context,25);
+                blend=Method<Blend>(context,35);
+                particleVS=Compile(code,"ParticleVertex","vs_4_0",12);
+                particlePS=Compile(code,"Particle","ps_4_0",15);
+                // D3D11_BLEND_DESC, premultiplied alpha plus emissive halos.
+                int* bd=stackalloc int[66];
+                for (int i=0;i<66;i++) bd[i]=0;
+                bd[2]=1; bd[3]=bd[6]=2; bd[4]=bd[7]=6; bd[5]=bd[8]=1; bd[9]=15;
+                Check(Method<CreateState>(device,20)(device,bd,out blendState));
+                sprites=NewTexture(new Texture(2,Simulation.Capacity,2,ShaderResource));
+                pile=NewTexture(new Texture(Simulation.Bins,Simulation.Layers+1,2,ShaderResource));
+                Check(Method<View>(device,7)(device,sprites,P.Zero,out spriteView));
+                Check(Method<View>(device,7)(device,pile,P.Zero,out pileView));
                 Method<Shader>(context,9)(context,ps,P.Zero,0);
                 Method<Topology>(context,24)(context,4); // triangle list
 
                 int* cb=stackalloc int[6];
-                cb[0]=32; cb[1]=0; cb[2]=4; cb[3]=0;
+                cb[0]=48; cb[1]=0; cb[2]=4; cb[3]=0;
                 cb[4]=0; cb[5]=0;
                 Check(Method<Create>(device,3)(device,cb,P.Zero,out constants));
                 P obj=constants;
                 Method<Set>(context,16)(context,0,1,&obj);
+                Method<Set>(context,7)(context,0,1,&obj);
                 int* sd=stackalloc int[13];
                 sd[0]=0x15; sd[1]=3; sd[2]=3; sd[3]=3;
                 sd[4]=0; sd[5]=1; sd[6]=1; sd[7]=0;
                 sd[8]=0; sd[9]=0; sd[10]=0; sd[11]=0;
                 sd[12]=0x7f7fffff;
-                Check(Method<MakeSampler>(device,23)(device,sd,out sampler));
+                Check(Method<CreateState>(device,23)(device,sd,out sampler));
                 obj=sampler;
                 Method<Set>(context,10)(context,0,1,&obj);
 
@@ -134,7 +159,7 @@ namespace FieryDesktop
                 finally { source.UnlockBits(pixels); }
                 fixed (byte* bytes=growth) field=Upload(bytes,sourceWidth*4,false);
                 sd[1]=sd[2]=sd[3]=1;
-                Check(Method<MakeSampler>(device,23)(device,sd,out wrap));
+                Check(Method<CreateState>(device,23)(device,sd,out wrap));
                 obj=wrap;
                 Method<Set>(context,10)(context,1,1,&obj);
                 fixed (byte* bytes=tile) flow=Upload(bytes,512*4,false,512);
@@ -200,15 +225,21 @@ namespace FieryDesktop
                 staging=NewTexture(new Texture(width,height,BGRA,0){usage=3,cpu=0x20000});
             }
             Check(Method<View>(device,9)(device,target,P.Zero,out rtv));
-            Release(ref heatTarget); Release(ref heatView);
-            smallWidth=(width+4)/5; smallHeight=(height+4)/5;
-            P tex=NewTexture(new Texture(smallWidth,smallHeight,RGBA,RenderTarget|ShaderResource));
+            smallWidth=(width+3)/4; smallHeight=(height+3)/4;
+            Surface((width+4)/5,(height+4)/5,ref heatTarget,ref heatView);
+            Surface(width,height,ref sceneTarget,ref sceneView);
+            Surface(smallWidth,smallHeight,ref brightTarget,ref brightView);
+            Surface(smallWidth,smallHeight,ref blurTarget,ref blurView);
+        }
+        void Surface(int w,int h,ref P output,ref P input) {
+            Release(ref output); Release(ref input);
+            P tex=NewTexture(new Texture(w,h,RGBA,RenderTarget|ShaderResource));
             try {
-                Check(Method<View>(device,9)(device,tex,P.Zero,out heatTarget));
-                Check(Method<View>(device,7)(device,tex,P.Zero,out heatView));
+                Check(Method<View>(device,9)(device,tex,P.Zero,out output));
+                Check(Method<View>(device,7)(device,tex,P.Zero,out input));
             } finally { Release(ref tex); }
         }
-        void Pass(P view,P program,int w,int h,float* data) {
+        void Pass(P view,P program,int w,int h,float* data,P input) {
             bind(context,1,&view,P.Zero);
             shader(context,program,P.Zero,0);
             float* rect=stackalloc float[6];
@@ -217,21 +248,53 @@ namespace FieryDesktop
             viewport(context,1,rect);
             data[5]=1f/w; data[6]=1f/h;
             update(context,constants,0,P.Zero,data,0,0);
-            if (program==ps) {
-                P resource=heatView;
-                setResources(context,3,1,&resource);
-            }
+            setResources(context,3,1,&input);
             draw(context,3,0);
         }
         public void Frame(double seconds, Settings settings) {
-            float* data=stackalloc float[8];
+            int count=sim.DrawList(seconds);
+            P resource=pileView;
+            fixed (float* values=sim.Pile) update(context,pile,0,P.Zero,values,Simulation.Bins*16,0);
+            setResources(context,4,1,&resource);
+            vertex(context,vs,P.Zero,0);
+            float* data=stackalloc float[12];
             data[0]=1f/sourceWidth; data[1]=1f/sourceHeight; data[2]=(float)(seconds/settings.Duration); data[3]=(float)(seconds%4096);
-            data[4]=(float)Math.Sqrt(sourceWidth*(double)sourceHeight/2073600); data[7]=0;
+            data[4]=(float)Math.Sqrt(sourceWidth*(double)sourceHeight/2073600); data[7]=sim.Gust;
+            data[8]=sim.Travel; data[9]=(float)seconds;
+            data[10]=sim.Plan.Width; data[11]=sim.Plan.Height;
             P none=P.Zero;
+            setResources(context,6,1,&none);
+            Pass(heatTarget,heatShader,(width+4)/5,(height+4)/5,data,none);
+            Pass(sceneTarget,ps,width,height,data,heatView);
+            if (count>0) {
+                fixed (float* values=sim.Sprites) update(context,sprites,0,P.Zero,values,32,0);
+                resource=spriteView;
+                vertexResources(context,5,1,&resource);
+                vertex(context,particleVS,P.Zero,0);
+                shader(context,particlePS,P.Zero,0);
+                blend(context,blendState,P.Zero,0xffffffff);
+                draw(context,6*count,0);
+                blend(context,P.Zero,P.Zero,0xffffffff);
+            }
+            vertex(context,vs,P.Zero,0);
+            Pass(brightTarget,extract,smallWidth,smallHeight,data,sceneView);
+            Pass(blurTarget,blur,smallWidth,smallHeight,data,brightView);
+            resource=sceneView;
+            setResources(context,6,1,&resource);
+            Pass(rtv,composite,width,height,data,blurView);
             setResources(context,3,1,&none);
-            if (data[2]<1) Pass(heatTarget,heatShader,smallWidth,smallHeight,data);
-            Pass(rtv,ps,width,height,data);
             if (chain!=P.Zero) Check(present(chain,1,0));
+        }
+        public string Statistics(double seconds) {
+            float total=0,peak=0;
+            for (int i=0;i<Simulation.Bins;i++) {
+                float h=sim.Pile[4*i]*height/sim.Plan.Height;
+                total+=h; peak=Math.Max(h,peak);
+            }
+            return string.Format(System.Globalization.CultureInfo.InvariantCulture,
+                "{0:0.###}s sparks={1} airborne={2} landed={3} meanPx={4:F2} peakPx={5:F2} wind={6:F4} heat={7:F5} ash={8:F5} smoulder={9:F5}",
+                seconds,sim.Sparks,sim.Flakes,sim.Settled,total/Simulation.Bins,peak,sim.Gust,
+                sim.MeanHeat,sim.MeanAsh,sim.Smoulder(seconds));
         }
         // Mapping a staging copy waits for all previously submitted GPU work.
         byte[] raw;
@@ -252,6 +315,10 @@ namespace FieryDesktop
             } finally { Method<Unmap>(context,15)(context,staging,0); }
         }
         public void Dispose() {
+            Release(ref sceneTarget); Release(ref sceneView); Release(ref brightTarget); Release(ref brightView);
+            Release(ref blurTarget); Release(ref blurView); Release(ref extract); Release(ref blur); Release(ref composite);
+            Release(ref spriteView); Release(ref sprites); Release(ref pileView); Release(ref pile);
+            Release(ref particleVS); Release(ref particlePS); Release(ref blendState);
             Release(ref staging); Release(ref rtv); Release(ref target); Release(ref field); Release(ref desktop);
             Release(ref heatView); Release(ref heatTarget); Release(ref heatShader); Release(ref wrap); Release(ref flow); Release(ref constants); Release(ref sampler); Release(ref vs); Release(ref ps);
             Release(ref context); Release(ref chain); Release(ref device);

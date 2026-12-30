@@ -12,7 +12,7 @@ using System.Windows.Forms;
 
 [assembly:System.Reflection.AssemblyTitle("Fiery Desktop")]
 [assembly:System.Reflection.AssemblyDescription("Fiery Desktop")]
-[assembly:System.Reflection.AssemblyVersion("1.0.0.0")]
+[assembly:System.Reflection.AssemblyVersion("3.0.0.0")]
 
 namespace FieryDesktop
 {
@@ -112,7 +112,8 @@ namespace FieryDesktop
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             try {
-                Settings settings=Settings.Load();
+                bool offline=Array.Exists(args,a=>a=="--screenshot-at" || a=="--benchmark" || a=="--frames" || a=="--export-audio");
+                Settings settings=offline?new Settings():Settings.Load();
                 var opt=new Options(args,settings);
                 if (opt.Configure) { settings.Edit(); return 0; }
                 Point mouse=opt.Offline?Point.Empty:Cursor.Position;
@@ -122,25 +123,29 @@ namespace FieryDesktop
                     Stopwatch watch=Stopwatch.StartNew();
                     var growth=new Growth(source.Size,seed);
                     byte[] map=growth.Build(source);
+                    var burn=new Burn(source.Size,map,growth,seed,settings.Duration);
                     long build=watch.ElapsedMilliseconds;
                     if (opt.Offline) {
                         if (opt.Wave!=null)
-                            Sound.Export(opt.Wave,opt.AudioSeconds,seed,growth.Activity,settings.Duration,opt.Rate);
+                            Sound.Export(opt.Wave,opt.AudioSeconds,burn,opt.Rate);
                         if (opt.Fps==0 && opt.Report==null && opt.Shots.Count==0) return 0;
                         Size size=opt.Fps==0?source.Size:new Size(1280,Math.Max(2,2*(int)Math.Round(640.0*source.Height/source.Width)));
-                        using (var renderer=new Renderer(IntPtr.Zero,size,source,map,growth.Turbulence)) {
+                        using (var renderer=new Renderer(IntPtr.Zero,size,source,map,burn)) {
                             if (opt.Fps!=0) using (Stream stream=Console.OpenStandardOutput()) {
                                 for (int i=0;i<opt.Fps*opt.VideoSeconds;i++) {
                                     renderer.Frame(i*opt.Rate/opt.Fps,settings);
                                     renderer.Readback(null,stream);
                                 }
                             }
+                            var stats=new System.Text.StringBuilder();
                             foreach (var shot in opt.Shots) {
                                 renderer.Frame(shot.Key,settings);
                                 renderer.Readback(shot.Value);
+                                if (opt.Report!=null) stats.AppendLine(renderer.Statistics(shot.Key));
                             }
                             if (opt.Report!=null) {
-                                renderer.Frame(settings.Duration*.45,settings);
+                                stats.AppendLine(burn.WindStatistics());
+                                renderer.Frame(settings.Duration*.25,settings);
                                 renderer.Readback(null);
                                 const int count=180;
                                 watch.Restart();
@@ -151,11 +156,11 @@ namespace FieryDesktop
                                 File.WriteAllText(opt.Report,string.Format(CultureInfo.InvariantCulture,
                                     "{0}\r\n{1} x {2}, seed {3}, duration {4}s\r\nGrowth {5} ms\r\n{6} active burn offscreen frames in {7:F3} s = {8:F1} fps (incl. final readback)\r\n",
                                     renderer.DeviceName,size.Width,size.Height,seed,settings.Duration,build,
-                                    count,watch.Elapsed.TotalSeconds,count/watch.Elapsed.TotalSeconds));
+                                    count,watch.Elapsed.TotalSeconds,count/watch.Elapsed.TotalSeconds)+stats.ToString());
                             }
                         }
                     } else {
-                        using (var form=new Saver(opt,settings,bounds,mouse,source,map,growth,seed))
+                        using (var form=new Saver(opt,settings,bounds,mouse,source,map,burn))
                             Application.Run(form);
                     }
                 }
@@ -185,16 +190,15 @@ namespace FieryDesktop
         readonly Settings settings;
         readonly Point initial;
         readonly Renderer engine;
-        readonly Growth growth;
-        readonly int seed;
+        readonly Burn burn;
         Sound sound;
         readonly Stopwatch clock=new Stopwatch();
         bool hidden,registered,running;
         bool Preview { get { return opt.Parent!=IntPtr.Zero; } }
         protected override bool ShowWithoutActivation { get { return Preview; } }
 
-        public Saver(Options options,Settings config,Rectangle screen,Point mouse,Bitmap source,byte[] field,Growth growth,int seed) {
-            this.growth=growth; this.seed=seed;
+        public Saver(Options options,Settings config,Rectangle screen,Point mouse,Bitmap source,byte[] field,Burn burn) {
+            this.burn=burn;
             opt=options; settings=config; initial=mouse;
             Text="Fiery Desktop";
             SetStyle(ControlStyles.Opaque|ControlStyles.AllPaintingInWmPaint|ControlStyles.UserPaint,true);
@@ -218,7 +222,7 @@ namespace FieryDesktop
                 double zoom=Math.Min(.76*screen.Width/source.Width,.76*screen.Height/source.Height);
                 ClientSize=new Size(Math.Max(160,(int)(source.Width*zoom)),Math.Max(90,(int)(source.Height*zoom)));
             }
-            engine=new Renderer(Handle,ClientSize,source,field,growth.Turbulence);
+            engine=new Renderer(Handle,ClientSize,source,field,burn);
             engine.Frame(0,settings);
         }
 
@@ -230,7 +234,7 @@ namespace FieryDesktop
                 Activate();
             }
             if (!Preview && !settings.Mute)
-                sound=Sound.Start(seed,growth.Activity,settings.Duration,opt.Rate);
+                sound=Sound.Start(burn,opt.Rate);
             clock.Start();
             running=true;
             Application.Idle+=Render;

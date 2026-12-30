@@ -12,7 +12,7 @@ namespace FieryDesktop
         readonly float scale;
         readonly Random random;
         readonly float[] grain=new float[256*256];
-        public readonly float[] Activity=new float[1001];
+        public readonly float[] Activity=new float[1001],Balance=new float[1001];
         public readonly byte[] Turbulence=new byte[512*512*4];
 
         int Cell(int x,int y) { return (y/Step)*nx+x/Step; }
@@ -136,17 +136,23 @@ namespace FieryDesktop
                 float d=time[i]/span;
                 d=d<1?.88f*d:1-.12f/(1+5*(d-1));
                 arrival[i]=.006f+.914f*(.64f*d+.36f*rank/count);
-                Activity[(int)(arrival[i]*1000)]++;
+                int bin=(int)(arrival[i]*1000);
+                Activity[bin]++;
+                Balance[bin]+=(i%nx+.5f)/nx;
             }
             // Approximate the fraction actively flaming in each 1/1000 cycle.
-            float total=0;
+            float total=0,moment=0;
             for (int i=Activity.Length-1;i>=0;i--) {
                 total+=Activity[i];
                 Activity[i]=total;
+                moment+=Balance[i]; Balance[i]=moment;
             }
-            var cumulative=(float[])Activity.Clone();
-            for (int i=0;i<Activity.Length;i++)
-                Activity[i]=Clamp((cumulative[Math.Max(0,i-55)]-cumulative[i])/(count*.085f));
+            for (int i=Activity.Length-1;i>=0;i--) {
+                int j=Math.Max(0,i-55);
+                float active=Activity[j]-Activity[i];
+                Balance[i]=active>0?(Balance[j]-Balance[i])/active:.5f;
+                Activity[i]=Clamp(active/(count*.085f));
+            }
             return arrival;
         }
 
